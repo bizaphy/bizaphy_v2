@@ -2,6 +2,7 @@
 
 import { type ChangeEvent, useEffect, useState } from "react";
 import { toast } from "sonner";
+import Interruptor from "@/components/ui/Interruptor";
 import { barajar } from "@/lib/barajar";
 import type { Comodin, OrigenComodin } from "@/shared/types/comodin";
 import { IndicadorGuardado } from "../../_compartido/autoguardado";
@@ -19,12 +20,17 @@ import TextoJapones from "../../_compartido/TextoJapones";
 // tarjeta muestra la palabra dentro de su frase (el contexto donde te
 // costo); intentas leerla y entenderla, das vuelta la tarjeta y dices si
 // la sabias. Los aciertos y fallos quedan guardados en cada comodin.
+// Tambien hay un modo "unir": tableros de pocas palabras que se emparejan
+// con su lectura o su significado.
 
 type Vista = "test" | "lista";
 type Fase = "config" | "pregunta" | "fin";
 type FiltroOrigen = "todos" | OrigenComodin;
+type Modo = "tarjetas" | "unir";
+type UnirCon = "lectura" | "significado";
 
 const CANTIDADES = [10, 20, 0]; // 0 = todas
+const TAMANO_TABLERO = 5; // palabras por tablero en el modo unir
 
 function descargarJson(contenido: unknown, nombre: string) {
   const blob = new Blob([JSON.stringify(contenido, null, 2)], {
@@ -61,13 +67,30 @@ export default function VocabTest({
   const [titulo, setTitulo] = useState("");
   const [cantidad, setCantidad] = useState(10);
   const [soloFalladas, setSoloFalladas] = useState(false);
+  const [modo, setModo] = useState<Modo>("tarjetas");
+  // Tarjetas: si la frase sale con furigana desde antes de dar vuelta.
+  // Se puede cambiar en medio del test y vale para las que siguen
+  const [furiganaFrases, setFuriganaFrases] = useState(false);
+  // Unir: con que se empareja cada palabra
+  const [unirCon, setUnirCon] = useState<UnirCon>("significado");
 
   // Ronda en curso: ids en orden, posicion y si la sabias o no
   const [fase, setFase] = useState<Fase>("config");
   const [ronda, setRonda] = useState<string[]>([]);
   const [posicion, setPosicion] = useState(0);
   const [revelada, setRevelada] = useState(false);
+  // Lo que se ve en la tarjeta actual: parte de furiganaFrases y al
+  // revelar se enciende solo para esa tarjeta
+  const [furiganaVisible, setFuriganaVisible] = useState(false);
   const [resultados, setResultados] = useState<Record<string, boolean>>({});
+
+  // Tablero del modo unir: la columna derecha barajada, lo ya emparejado,
+  // lo seleccionado en cada columna y el par equivocado que parpadea
+  const [derecha, setDerecha] = useState<string[]>([]);
+  const [emparejados, setEmparejados] = useState<string[]>([]);
+  const [selIzquierda, setSelIzquierda] = useState<string | null>(null);
+  const [selDerecha, setSelDerecha] = useState<string | null>(null);
+  const [parErroneo, setParErroneo] = useState<[string, string] | null>(null);
 
   const [busqueda, setBusqueda] = useState("");
 
@@ -76,15 +99,29 @@ export default function VocabTest({
     (c) =>
       (origen === "todos" || c.origen === origen) &&
       (titulo === "" || c.titulo === titulo) &&
-      (!soloFalladas || c.fallos > 0),
+      (!soloFalladas || c.fallos > 0) &&
+      // Para unir hace falta el campo con que se empareja
+      (modo === "tarjetas" || c[unirCon].trim() !== ""),
   );
   const actual = comodines.find((c) => c.id === ronda[posicion]);
+  const tablero = ronda.slice(posicion, posicion + TAMANO_TABLERO);
+  const porId = (id: string) => comodines.find((c) => c.id === id);
+
+  const prepararTablero = (ids: string[]) => {
+    setDerecha(barajar(ids));
+    setEmparejados([]);
+    setSelIzquierda(null);
+    setSelDerecha(null);
+    setParErroneo(null);
+  };
 
   const empezar = (ids: string[]) => {
     setRonda(ids);
     setPosicion(0);
     setRevelada(false);
+    setFuriganaVisible(furiganaFrases);
     setResultados({});
+    prepararTablero(ids.slice(0, TAMANO_TABLERO));
     setFase("pregunta");
   };
 
@@ -103,19 +140,101 @@ export default function VocabTest({
     );
     setResultados((anteriores) => ({ ...anteriores, [actual.id]: sabia }));
     setRevelada(false);
+    setFuriganaVisible(furiganaFrases);
     if (posicion + 1 >= ronda.length) setFase("fin");
     else setPosicion(posicion + 1);
   };
 
-  // Teclado: Espacio/Enter da vuelta la tarjeta; despues → la sabia,
-  // ← no la sabia. Se ignora mientras escribes el significado.
+  const revelar = () => {
+    setRevelada(true);
+    setFuriganaVisible(true);
+  };
+
+  // El interruptor cambia lo que se ve y queda como preferencia
+  const alternarFurigana = () => {
+    setFuriganaVisible(!furiganaVisible);
+    setFuriganaFrases(!furiganaVisible);
+  };
+
+  // ─── Unir: se compara por texto, asi dos palabras con la misma lectura
+  // o significado valen en cualquiera de las dos casillas ───
+  const intentarPar = (izquierda: string, derechaId: string) => {
+    const palabra = porId(izquierda);
+    const opcion = porId(derechaId);
+    setSelIzquierda(null);
+    setSelDerecha(null);
+    if (!palabra || !opcion) return;
+    if (palabra[unirCon].trim() === opcion[unirCon].trim()) {
+      // Acierto solo si no se equivoco antes con esta palabra
+      const alPrimerIntento = resultados[izquierda] !== false;
+      editar(
+        izquierda,
+        alPrimerIntento
+          ? { aciertos: palabra.aciertos + 1 }
+          : { fallos: palabra.fallos + 1 },
+      );
+      setResultados((anteriores) => ({
+        ...anteriores,
+        [izquierda]: alPrimerIntento,
+      }));
+      setEmparejados((anteriores) => [...anteriores, izquierda, derechaId]);
+    } else {
+      setResultados((anteriores) => ({ ...anteriores, [izquierda]: false }));
+      setParErroneo([izquierda, derechaId]);
+    }
+  };
+
+  const elegirIzquierda = (id: string) => {
+    if (selDerecha) intentarPar(id, selDerecha);
+    else setSelIzquierda(selIzquierda === id ? null : id);
+  };
+
+  const elegirDerecha = (id: string) => {
+    if (selIzquierda) intentarPar(selIzquierda, id);
+    else setSelDerecha(selDerecha === id ? null : id);
+  };
+
+  // El par equivocado se marca en rojo un momento
   useEffect(() => {
-    if (vista !== "test" || fase !== "pregunta") return;
+    if (!parErroneo) return;
+    const temporizador = setTimeout(() => setParErroneo(null), 600);
+    return () => clearTimeout(temporizador);
+  }, [parErroneo]);
+
+  // Tablero completo: pasa al siguiente o termina la ronda. Cada palabra
+  // emparejada suma dos ids (su casilla izquierda y la derecha)
+  const tableroCompleto =
+    modo === "unir" &&
+    fase === "pregunta" &&
+    tablero.length > 0 &&
+    emparejados.length === tablero.length * 2;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: solo cuando se completa el tablero
+  useEffect(() => {
+    if (!tableroCompleto) return;
+    const temporizador = setTimeout(() => {
+      const siguiente = posicion + TAMANO_TABLERO;
+      if (siguiente >= ronda.length) {
+        setFase("fin");
+      } else {
+        setPosicion(siguiente);
+        prepararTablero(ronda.slice(siguiente, siguiente + TAMANO_TABLERO));
+      }
+    }, 500);
+    return () => clearTimeout(temporizador);
+  }, [tableroCompleto]);
+
+  // Teclado: Espacio/Enter da vuelta la tarjeta; despues → la sabia,
+  // ← no la sabia. F alterna la furigana. Se ignora mientras escribes el
+  // significado.
+  useEffect(() => {
+    if (vista !== "test" || fase !== "pregunta" || modo !== "tarjetas") return;
     const alTeclear = (evento: KeyboardEvent) => {
       if ((evento.target as HTMLElement).closest("input, textarea")) return;
       if (!revelada && (evento.key === " " || evento.key === "Enter")) {
         evento.preventDefault();
-        setRevelada(true);
+        revelar();
+      } else if (evento.key === "f" || evento.key === "F") {
+        alternarFurigana();
       } else if (revelada && evento.key === "ArrowRight") {
         responder(true);
       } else if (revelada && evento.key === "ArrowLeft") {
@@ -239,6 +358,28 @@ export default function VocabTest({
             </p>
           ) : (
             <div className="grid gap-4 rounded-xl border border-zinc-800 bg-zinc-900 p-5 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5 text-sm text-zinc-300 sm:col-span-2">
+                Modo
+                <div className="flex gap-2">
+                  {(
+                    [
+                      { id: "tarjetas", label: "Tarjetas" },
+                      { id: "unir", label: "Unir términos" },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setModo(m.id)}
+                      className={`${estiloBotonChico} ${
+                        modo === m.id ? "border-fuchsia-500 text-white" : ""
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <label className="flex flex-col gap-1.5 text-sm text-zinc-300">
                 Origen
                 <select
@@ -292,9 +433,33 @@ export default function VocabTest({
                 />
                 Solo las que he fallado alguna vez
               </label>
+              {modo === "tarjetas" ? (
+                <label className="flex items-center gap-2 text-sm text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={furiganaFrases}
+                    onChange={(e) => setFuriganaFrases(e.target.checked)}
+                    className="accent-fuchsia-500"
+                  />
+                  Frases con furigana desde el inicio
+                </label>
+              ) : (
+                <label className="flex flex-col gap-1.5 text-sm text-zinc-300">
+                  Unir cada palabra con su
+                  <select
+                    className={estiloCampo}
+                    value={unirCon}
+                    onChange={(e) => setUnirCon(e.target.value as UnirCon)}
+                  >
+                    <option value="significado">Significado</option>
+                    <option value="lectura">Lectura</option>
+                  </select>
+                </label>
+              )}
               <div className="flex items-center gap-3 sm:col-span-2">
                 <span className="text-sm text-zinc-400">
                   {elegibles.length} comodines cumplen el filtro
+                  {modo === "unir" && ` (con ${unirCon})`}
                 </span>
                 <button
                   type="button"
@@ -311,11 +476,21 @@ export default function VocabTest({
       )}
 
       {/* ─── Test: tarjeta ─── */}
-      {vista === "test" && fase === "pregunta" && actual && (
+      {vista === "test" &&
+        fase === "pregunta" &&
+        modo === "tarjetas" &&
+        actual && (
         <section className="flex flex-col gap-4">
           <div className="flex items-center justify-between font-mono text-xs text-zinc-500">
             <span>
               {posicion + 1}/{ronda.length}
+            </span>
+            <span className="ml-auto mr-4">
+              <Interruptor
+                label="Furigana (F)"
+                activo={furiganaVisible}
+                onToggle={alternarFurigana}
+              />
             </span>
             <button
               type="button"
@@ -334,7 +509,7 @@ export default function VocabTest({
             {actual.frase && (
               <TextoJapones
                 ja={actual.frase}
-                furigana={revelada}
+                furigana={furiganaVisible}
                 resaltar={[actual.palabra]}
                 className="text-2xl text-zinc-200"
               />
@@ -348,7 +523,7 @@ export default function VocabTest({
                 <button
                   type="button"
                   className={estiloBotonPrincipal}
-                  onClick={() => setRevelada(true)}
+                  onClick={revelar}
                 >
                   Mostrar (Espacio)
                 </button>
@@ -392,6 +567,81 @@ export default function VocabTest({
         </section>
       )}
 
+      {/* ─── Test: unir términos ─── */}
+      {vista === "test" && fase === "pregunta" && modo === "unir" && (
+        <section className="flex flex-col gap-4">
+          <div className="flex items-center justify-between font-mono text-xs text-zinc-500">
+            <span>
+              Tablero {Math.floor(posicion / TAMANO_TABLERO) + 1}/
+              {Math.ceil(ronda.length / TAMANO_TABLERO)}
+            </span>
+            <button
+              type="button"
+              className={estiloBotonChico}
+              onClick={() => setFase("config")}
+            >
+              Salir del test
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-5 sm:gap-6">
+            {(
+              [
+                { lado: "izquierda", ids: tablero },
+                { lado: "derecha", ids: derecha },
+              ] as const
+            ).map(({ lado, ids }) => (
+              <ul key={lado} className="flex flex-col gap-3">
+                {ids.map((id) => {
+                  const comodin = porId(id);
+                  if (!comodin) return null;
+                  const esIzquierda = lado === "izquierda";
+                  // La misma id esta en ambas columnas: cada par guarda la
+                  // izquierda en posicion par y la derecha en impar
+                  const listo = emparejados.some(
+                    (otro, i) => otro === id && i % 2 === (esIzquierda ? 0 : 1),
+                  );
+                  const seleccionado = esIzquierda
+                    ? selIzquierda === id
+                    : selDerecha === id;
+                  const erroneo = parErroneo?.[esIzquierda ? 0 : 1] === id;
+                  return (
+                    <li key={id}>
+                      <button
+                        type="button"
+                        disabled={listo}
+                        onClick={() =>
+                          esIzquierda ? elegirIzquierda(id) : elegirDerecha(id)
+                        }
+                        className={`flex min-h-14 w-full items-center justify-center rounded-lg border px-3 py-2 text-center transition ${
+                          esIzquierda || unirCon === "lectura"
+                            ? "font-mono text-xl"
+                            : "text-sm"
+                        } ${
+                          listo
+                            ? "border-violet-500/30 bg-violet-500/5 text-zinc-500"
+                            : erroneo
+                              ? "border-red-500 bg-red-500/10 text-red-200"
+                              : seleccionado
+                                ? "border-fuchsia-400 bg-fuchsia-500/10 text-fuchsia-100"
+                                : "border-zinc-700 bg-zinc-950 text-zinc-200 hover:border-violet-400"
+                        }`}
+                      >
+                        {esIzquierda ? comodin.palabra : comodin[unirCon]}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ))}
+          </div>
+          <p className="text-center text-sm text-zinc-400">
+            Elige una palabra y luego su{" "}
+            {unirCon === "lectura" ? "lectura" : "significado"} (o al revés).
+          </p>
+        </section>
+      )}
+
       {/* ─── Test: resultado ─── */}
       {vista === "test" && fase === "fin" && (
         <section className="flex flex-col gap-4">
@@ -399,7 +649,11 @@ export default function VocabTest({
             <p className="font-mono text-4xl text-fuchsia-100">
               {ronda.length - falladas.length}/{ronda.length}
             </p>
-            <p className="text-sm text-zinc-400">palabras que sabías</p>
+            <p className="text-sm text-zinc-400">
+              {modo === "unir"
+                ? "palabras unidas al primer intento"
+                : "palabras que sabías"}
+            </p>
             <div className="mt-2 flex gap-2">
               {falladas.length > 0 && (
                 <button
