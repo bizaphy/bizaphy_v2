@@ -239,6 +239,16 @@ export default function ReadingEditor({
           {traducidas}/{filas.length} filas traducidas
           <IndicadorGuardado estado={estado} />
         </span>
+        {/* Furigana: va en la barra fija para alternarlo sin subir y bajar */}
+        {(paso === "filas" || (paso === "real" && delAlmacen)) && (
+          <div className="border-t border-zinc-800 py-2 lg:mt-3 lg:pt-3 lg:pb-0">
+            <Interruptor
+              label="Furigana"
+              activo={furigana}
+              onToggle={() => setFurigana((activo) => !activo)}
+            />
+          </div>
+        )}
       </nav>
 
       <div className="flex min-w-0 flex-1 flex-col gap-6">
@@ -391,13 +401,6 @@ export default function ReadingEditor({
               >
                 Reset traducciones
               </button>
-              <div className="rounded-md border border-dashed border-zinc-700 px-3 py-2">
-                <Interruptor
-                  label="Furigana"
-                  activo={furigana}
-                  onToggle={() => setFurigana((activo) => !activo)}
-                />
-              </div>
             </div>
 
             {filas.length === 0 && (
@@ -512,14 +515,6 @@ export default function ReadingEditor({
               </p>
             ) : (
               <>
-                <div className="self-end rounded-md border border-dashed border-zinc-700 px-3 py-2">
-                  <Interruptor
-                    label="Furigana"
-                    activo={furigana}
-                    onToggle={() => setFurigana((activo) => !activo)}
-                  />
-                </div>
-
                 <ol className="flex flex-col gap-3">
                   {filas.map((fila, indice) => (
                     <li
